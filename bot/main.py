@@ -9,6 +9,7 @@ import asyncio
 import pathlib
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 from bot.config import CONFIG
@@ -51,17 +52,27 @@ class FamilyBot(commands.Bot):
             except Exception:
                 logger.exception("Ошибка загрузки кога %s", cog_name)
 
-        # Синхронизируем слэш-команды с конкретной гильдией
+        # Синхронизируем слэш-команды с конкретной гильдией (мгновенно)
+        # или глобально (до 1 часа)
         if CONFIG.guild_id:
             guild = discord.Object(id=CONFIG.guild_id)
+            # Копируем глобальные команды в гильдию и синхронизируем
             self.tree.copy_global_to(guild=guild)
-            await self.tree.sync(guild=guild)
+            synced = await self.tree.sync(guild=guild)
             logger.info(
-                "Слэш-команды синхронизированы с гильдией %s", CONFIG.guild_id
+                "Слэш-команды синхронизированы с гильдией %s (%d команд)",
+                CONFIG.guild_id,
+                len(synced),
             )
         else:
-            await self.tree.sync()
-            logger.info("Слэш-команды синхронизированы глобально (может занять до 1 часа).")
+            logger.warning(
+                "GUILD_ID не задан! Синхронизация глобальная — может занять до 1 часа. "
+                "Рекомендуется задать GUILD_ID в переменных окружения."
+            )
+            synced = await self.tree.sync()
+            logger.info(
+                "Слэш-команды синхронизированы глобально (%d команд).", len(synced)
+            )
 
     async def on_ready(self) -> None:
         logger.info(
@@ -70,6 +81,37 @@ class FamilyBot(commands.Bot):
             self.user.id if self.user else "N/A",
             len(self.guilds),
         )
+
+    async def on_app_command_error(
+        self,
+        interaction: discord.Interaction,
+        error: app_commands.AppCommandError,
+    ) -> None:
+        """Глобальный обработчик ошибок слэш-команд — чтобы interaction не зависал."""
+        # Если уже ответили — используем followup
+        if interaction.response.is_done():
+            send = interaction.followup.send
+        else:
+            send = interaction.response.send_message
+
+        if isinstance(error, app_commands.CheckFailure):
+            await send(
+                "❌ У вас нет прав для использования этой команды.",
+                ephemeral=True,
+            )
+        elif isinstance(error, app_commands.CommandOnCooldown):
+            await send(
+                f"⏳ Команда на перезарядке. Попробуйте через {error.retry_after:.0f} сек.",
+                ephemeral=True,
+            )
+        else:
+            logger.exception(
+                "Ошибка в команде /%s: %s", interaction.command, error
+            )
+            await send(
+                "❌ Произошла ошибка при выполнении команды. Попробуйте позже.",
+                ephemeral=True,
+            )
 
 
 async def main() -> None:
